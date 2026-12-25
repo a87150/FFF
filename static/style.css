@@ -295,17 +295,16 @@ h2 {
   font-style: italic;
 }
 
-/* ===== 后缀筛选（紧跟路径栏）与列表工具（多选） ===== */
+/* ===== 后缀筛选（在路径栏内，输入框下方、按钮上方）与列表工具（多选） ===== */
 .ext-filter {
   width: 100%;
-  background: var(--card);
+  background: var(--panel);
   border: 1px solid var(--border-strong);
   color: var(--text);
   border-radius: 3px;
   padding: 4px 6px;
   font-size: 12px;
   outline: none;
-  margin-bottom: 10px;
 }
 .list-tools {
   display: flex;
