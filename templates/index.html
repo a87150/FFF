@@ -21,6 +21,14 @@
   <div class="panel panel-left">
     <h2>文件浏览</h2>
 
+    <div class="favorites">
+      <div class="fav-header">
+        <span class="fav-title">⭐ 收藏夹</span>
+        <button class="fav-add" onclick="addCurrentToFavorites()" title="收藏当前目录">+</button>
+      </div>
+      <div class="fav-list" id="favList"></div>
+    </div>
+
     <div class="path-bar">
       <input type="text" id="pathInput" value="{{ media_dir }}">
       <div class="path-btns">
@@ -31,14 +39,6 @@
     </div>
 
     <select id="extFilter" class="ext-filter" onchange="applyExtFilter()" title="按文件后缀筛选视频（浏览与探查共用）"></select>
-
-    <div class="favorites">
-      <div class="fav-header">
-        <span class="fav-title">⭐ 收藏夹</span>
-        <button class="fav-add" onclick="addCurrentToFavorites()" title="收藏当前目录">+</button>
-      </div>
-      <div class="fav-list" id="favList"></div>
-    </div>
 
     <div class="list-tools">
       <div class="list-tools-btns">
