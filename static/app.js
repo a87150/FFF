@@ -12,6 +12,7 @@ let browseMode = "browse";   // "browse"（目录浏览）| "scan"（探查结�
 let viewSeq = 0;             // 文件列表导航序号（丢弃过期响应，避免「..」点了不生效的竞态）
 
 let batchQueue = [];
+let historyQueue = [];        // 历史队列：处理完成的视频（输出文件）记录
 let isBatchRunning = false;
 let isMerging = false;        // 合并运行中（与批量队列共用运行态，但中止后不做批量续跑保存）
 let batchCancelled = false;
@@ -23,6 +24,8 @@ const OUT_DIR_KEY = "ffmpeg_web_output_dirs";
 const SETTINGS_KEY = "ffmpeg_web_settings_v1";
 const ACTIVE_TASK_KEY = "ffmpeg_web_active_task_v1";   // 单文件任务（刷新后恢复用）
 const BATCH_STATE_KEY = "ffmpeg_web_batch_state_v1";   // 批量队列与运行状态（刷新后恢复用）
+const HISTORY_KEY = "ffmpeg_web_history_v1";           // 历史队列（处理完成的输出记录）
+const HISTORY_MAX = 100;                               // 历史队列最多保留条数
 
 const SETTING_IDS = ["platform", "format", "qualityMode", "qualityValue", "bitrate",
                      "preset", "scale", "acodec", "abitrate", "extra",
@@ -729,9 +732,12 @@ async function findTaskByOutput(outputPath) {
 
 // 刷新后恢复：先恢复批量队列（进行中则继续执行），再恢复单文件任务
 async function restoreSession() {
+  historyQueue = loadHistory();
+  renderHistory();
   const saved = loadBatchState();
   if (saved && saved.queue.length > 0) {
     batchQueue = saved.queue;
+    drainCompletedToHistory();   // 旧状态里残留的已完成项先移入历史队列
     batchTotal = batchQueue.length;
     batchDone = batchQueue.filter(it => isTerminalStatus(it.status)).length;
     renderQueue();
@@ -741,7 +747,7 @@ async function restoreSession() {
       batchDone = batchQueue.filter(it => isTerminalStatus(it.status)).length;
       saveBatchState();
       renderQueue();
-    } else if (saved.running) {
+    } else if (saved.running && batchQueue.length > 0) {
       runBatch({ resume: true });
     }
   } else {
@@ -785,9 +791,25 @@ async function restoreSingleTask() {
     const done = await waitForTask(saved.taskId);
     currentTaskId = null;
     finishSingleTask(done);
+    recordRestoredDone(done.status, saved);
   } else {
     finishSingleTask(t, true);
+    recordRestoredDone(t.status, saved);
   }
+}
+
+// 旧版单文件任务恢复完成后，同样把产物记入历史队列
+function recordRestoredDone(status, saved) {
+  if (status !== "completed" || !saved || !saved.output) return;
+  pushHistory({
+    path: saved.output,
+    name: splitPath(saved.output).filename,
+    src: saved.input || "",
+    srcName: saved.input ? splitPath(saved.input).filename : "",
+    mode: "transcode",
+    time: Date.now(),
+  });
+  clearActiveTask();
 }
 
 // ==================== 批量队列 ====================
@@ -928,17 +950,132 @@ function clearQueue() {
   updateOutputPath();
 }
 
-function clearCompleted() {
-  if (isBatchRunning) {
-    toast("批量处理中，无法清空队列", "warn");
+// ==================== 历史队列（处理完成的视频自动移入） ====================
+function loadHistory() {
+  try {
+    const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    return Array.isArray(list) ? list.filter(it => it && it.path) : [];
+  } catch (e) { return []; }
+}
+function saveHistory() {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyQueue)); } catch (e) {}
+}
+function formatHistoryTime(ts) {
+  const d = new Date(ts);
+  const pad = n => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 加入历史队列：同一输出文件只保留最新一条，超过上限丢弃最早的
+function pushHistory(entry) {
+  if (!entry || !entry.path) return;
+  historyQueue = historyQueue.filter(it => it.path !== entry.path);
+  historyQueue.push(entry);
+  if (historyQueue.length > HISTORY_MAX) {
+    historyQueue = historyQueue.slice(historyQueue.length - HISTORY_MAX);
+  }
+  saveHistory();
+  renderHistory();
+}
+function removeHistory(idx) {
+  if (idx < 0 || idx >= historyQueue.length) return;
+  historyQueue.splice(idx, 1);
+  saveHistory();
+  renderHistory();
+}
+function clearHistory() {
+  if (historyQueue.length === 0) return;
+  if (!confirm(`确定清空历史队列中的 ${historyQueue.length} 条记录吗？`)) return;
+  historyQueue = [];
+  saveHistory();
+  renderHistory();
+}
+function renderHistory() {
+  const ul = $("historyList");
+  const countEl = $("historyCount");
+  const emptyEl = $("historyEmpty");
+  const scrollEl = $("historyScroll");
+  if (!ul) return;
+  countEl.textContent = historyQueue.length;
+  ul.innerHTML = "";
+
+  if (historyQueue.length === 0) {
+    emptyEl.style.display = "block";
+    scrollEl.style.display = "none";
     return;
   }
-  const before = batchQueue.length;
-  batchQueue = batchQueue.filter(it => it.status === "pending" || it.status === "running");
-  if (batchQueue.length === before) {
-    toast("没有已完成的项目", "warn");
-    return;
-  }
+  emptyEl.style.display = "none";
+  scrollEl.style.display = "block";
+
+  historyQueue.forEach((entry, idx) => {
+    const li = document.createElement("li");
+    li.className = "queue-item history-item";
+    li.dataset.status = "completed";
+    li.title = entry.path + (entry.src ? "\n源文件: " + entry.src : "");
+
+    li.innerHTML = `
+      <span class="q-status-icon">✓</span>
+      <div class="q-info">
+        <span class="q-name"></span>
+        <span class="q-status-text"></span>
+      </div>
+      <button class="q-remove" title="从历史队列移除">×</button>
+    `;
+    li.querySelector(".q-name").textContent = entry.name || splitPath(entry.path).filename;
+    const parts = [];
+    if (entry.mode === "merge") parts.push(entry.srcName || "合并");
+    else if (entry.srcName) parts.push("来自 " + entry.srcName);
+    if (entry.time) parts.push(formatHistoryTime(entry.time));
+    li.querySelector(".q-status-text").textContent = parts.join(" · ");
+
+    li.querySelector(".q-remove").onclick = (e) => {
+      e.stopPropagation();
+      removeHistory(idx);
+    };
+    li.onclick = (e) => {
+      if (e.target.classList.contains("q-remove")) return;
+      previewFile(entry.path);
+    };
+    ul.appendChild(li);
+  });
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+}
+
+// 把队列里处理完成的项移到历史队列（刷新恢复旧状态时兜底用）
+function drainCompletedToHistory() {
+  const done = batchQueue.filter(it => it.status === "completed");
+  if (done.length === 0) return;
+  batchQueue = batchQueue.filter(it => it.status !== "completed");
+  done.forEach(item => {
+    const outPath = item.outPath ||
+      (item.outName ? joinPath(splitPath(item.path).dir, item.outName) : item.path);
+    pushHistory({
+      path: outPath,
+      name: splitPath(outPath).filename,
+      src: item.path,
+      srcName: item.name,
+      mode: "transcode",
+      time: Date.now(),
+    });
+  });
+  saveBatchState();
+  renderQueue();
+  refreshFileListAddButtons();
+  updateSubmitLabel();
+}
+
+// 批量处理单个文件完成：从处理队列移除并记入历史队列
+function moveItemToHistory(item, outPath) {
+  const idx = batchQueue.indexOf(item);
+  if (idx >= 0) batchQueue.splice(idx, 1);
+  pushHistory({
+    path: outPath,
+    name: splitPath(outPath).filename,
+    src: item.path,
+    srcName: item.name,
+    mode: "transcode",
+    time: Date.now(),
+  });
   saveBatchState();
   renderQueue();
   refreshFileListAddButtons();
@@ -988,13 +1125,6 @@ function refreshFileListAddButtons() {
       btn.title = "加入队列";
     }
   });
-}
-
-function updateQueueItem(idx, patch) {
-  if (idx < 0 || idx >= batchQueue.length) return;
-  Object.assign(batchQueue[idx], patch);
-  saveBatchState();
-  renderQueue();
 }
 
 // 读取当前 UI 的编码参数（overrides 可覆盖平台/格式/质量/码率/preset，用于智能模式）
@@ -1931,16 +2061,34 @@ async function runMerge() {
   currentTaskId = null;
   isBatchRunning = false;
   isMerging = false;
-  batchDone = status === "cancelled" ? 0 : batchQueue.length;
   const outName = splitPath(outPath).filename;
-  batchQueue.forEach(item => {
-    item.status = status;
-    item.error = status === "failed" ? error : "";
-    item.taskId = null;
-    item.outName = outName;
-  });
+  if (status === "completed") {
+    // 合并成功：输出记入历史队列，源文件从处理队列移除
+    pushHistory({
+      path: outPath,
+      name: outName,
+      src: "",
+      srcName: `合并 ${batchQueue.length} 个文件`,
+      mode: "merge",
+      time: Date.now(),
+    });
+    batchQueue = [];
+    batchTotal = 0;
+    batchDone = 0;
+  } else {
+    batchDone = status === "cancelled" ? 0 : batchQueue.length;
+    batchQueue.forEach(item => {
+      item.status = status;
+      item.error = status === "failed" ? error : "";
+      item.taskId = null;
+      item.outName = outName;
+      item.outPath = outPath;
+    });
+  }
   saveBatchState();
   renderQueue();
+  if (status === "completed") refreshFileListAddButtons();
+  updateOutputPath();
 
   btn.disabled = false;
   stopBtn.style.display = "none";
@@ -1963,17 +2111,17 @@ async function runBatch(opts) {
   if (isBatchRunning) return;
   isBatchRunning = true;
   batchCancelled = false;
+  drainCompletedToHistory();   // 兜底：已完成的项先移入历史队列
   batchTotal = batchQueue.length;
+  batchDone = resume ? batchQueue.filter(it => isTerminalStatus(it.status)).length : 0;
 
-  if (resume) {
-    batchDone = batchQueue.filter(it => isTerminalStatus(it.status)).length;
-  } else {
-    batchDone = 0;
+  if (!resume) {
     batchQueue.forEach(item => {
       item.status = "pending";
       item.taskId = null;
       item.error = "";
       item.outName = "";
+      item.outPath = "";
     });
   }
   renderQueue();
@@ -1991,35 +2139,43 @@ async function runBatch(opts) {
 
   const platform = $("platform").value;
   const trimMode = clipMode();   // 队列中每个文件都按当前剪辑模式的时间规则处理
-  let successCount = batchQueue.filter(it => it.status === "completed").length;
-  let failedCount = batchQueue.filter(it => it.status === "failed").length;
+  const total = batchQueue.length;
+  const items = batchQueue.slice();   // 快照：完成的项会从 batchQueue 移到历史队列
+  let successCount = 0;
+  let failedCount = 0;
 
-  // 单个文件失败收尾：计数 + 更新队列状态
-  const markFailed = (i, msg) => {
-    failedCount++;
-    batchDone++;
-    updateQueueItem(i, { status: "failed", error: msg });
+  const patchItem = (item, patch) => {
+    Object.assign(item, patch);
+    saveBatchState();
+    renderQueue();
   };
 
-  for (let i = 0; i < batchQueue.length; i++) {
+  // 单个文件失败收尾：计数 + 更新队列状态
+  const markFailed = (item, msg) => {
+    failedCount++;
+    batchDone++;
+    patchItem(item, { status: "failed", error: msg, taskId: null });
+  };
+
+  for (let k = 0; k < items.length; k++) {
+    const item = items[k];
+    if (!batchQueue.includes(item)) continue;   // 已移入历史队列
     if (batchCancelled) {
       // 剩余的排队项直接标记中止，最后统一刷新一次
       let marked = false;
-      for (let j = i; j < batchQueue.length; j++) {
-        if (batchQueue[j].status === "pending") {
-          batchQueue[j].status = "cancelled";
+      for (const it of batchQueue) {
+        if (it.status === "pending") {
+          it.status = "cancelled";
           marked = true;
         }
       }
       if (marked) { saveBatchState(); renderQueue(); }
       break;
     }
-
-    const item = batchQueue[i];
     if (resume && isTerminalStatus(item.status)) continue;   // 已结束的项直接跳过
 
     // 队列只有一个文件时，沿用右侧「输出文件」里用户填写的路径；多个文件自动按源文件名生成
-    const useUiOut = !resume && batchQueue.length === 1 &&
+    const useUiOut = !resume && total === 1 &&
       item.path === $("inputPath").value.trim() && !!$("outputPath").value.trim();
     const outPath = useUiOut
       ? $("outputPath").value.trim()
@@ -2034,43 +2190,47 @@ async function runBatch(opts) {
         const found = await findTaskByOutput(outPath);
         if (found && (found.status === "pending" || found.status === "running")) {
           taskId = found.id;
-          updateQueueItem(i, { taskId: taskId });
+          patchItem(item, { taskId: taskId, outPath: outPath });
         }
       }
       if (taskId) {
-        btn.textContent = `批量 ${i + 1}/${batchQueue.length}`;
+        btn.textContent = `批量 ${k + 1}/${total}`;
         $("logBox").textContent =
-          `[${i + 1}/${batchQueue.length}] ${item.name}\n（已接管刷新前进行中的任务，等待完成）`;
+          `[${k + 1}/${total}] ${item.name}\n（已接管刷新前进行中的任务，等待完成）`;
       } else {
-        updateQueueItem(i, { status: "pending", error: "" });
+        patchItem(item, { status: "pending", error: "" });
       }
     }
 
     if (!taskId) {
       // 正常提交（智能模式每个文件单独分析）
-      updateQueueItem(i, { status: "running", outName: splitPath(outPath).filename });
-      btn.textContent = `批量 ${i + 1}/${batchQueue.length}`;
+      patchItem(item, {
+        status: "running",
+        outName: splitPath(outPath).filename,
+        outPath: outPath,
+      });
+      btn.textContent = `批量 ${k + 1}/${total}`;
 
       let payload;
 
       if (platform === "smart") {
         try {
           $("logBox").textContent =
-            `[${i + 1}/${batchQueue.length}] ${item.name}\n⏳ 正在分析源文件…`;
+            `[${k + 1}/${total}] ${item.name}\n⏳ 正在分析源文件…`;
           const ir = await fetch("/api/info?path=" + encodeURIComponent(item.path));
           const srcInfo = await ir.json();
           if (srcInfo.error) {
-            markFailed(i, "读取源信息失败");
+            markFailed(item, "读取源信息失败");
             continue;
           }
           const params = resolveSmartParams(srcInfo);
           payload = buildPayload(item.path, outPath, { trim: trimMode, params });
           $("logBox").textContent =
-            `[${i + 1}/${batchQueue.length}] ${item.name}\n` +
+            `[${k + 1}/${total}] ${item.name}\n` +
             `🧠 智能选择：${params.platform} / ${params.format} / ` +
             `q=${params.quality_value}${params.bitrate ? " / " + params.bitrate : ""} / ${params.preset}`;
         } catch (e) {
-          markFailed(i, "分析失败: " + e);
+          markFailed(item, "分析失败: " + e);
           continue;
         }
       } else {
@@ -2080,22 +2240,22 @@ async function runBatch(opts) {
       try {
         const d = await postTranscode(payload);
         if (d.error) {
-          markFailed(i, d.error);
+          markFailed(item, d.error);
           continue;
         }
         taskId = d.task_id;
         currentTaskId = taskId;
-        updateQueueItem(i, { taskId: taskId });
+        patchItem(item, { taskId: taskId });
 
         if (platform !== "smart") {
           $("logBox").textContent =
-            `[${i + 1}/${batchQueue.length}] ${item.name}\n$ ${d.cmd || ""}` +
+            `[${k + 1}/${total}] ${item.name}\n$ ${d.cmd || ""}` +
             (d.audio_note ? `\n\n[提示] ${d.audio_note}` : "");
         } else if (d.audio_note) {
           $("logBox").textContent += `\n\n[提示] ${d.audio_note}`;
         }
       } catch (e) {
-        markFailed(i, String(e));
+        markFailed(item, String(e));
         continue;
       }
     } else {
@@ -2107,20 +2267,22 @@ async function runBatch(opts) {
       batchDone++;
       if (result.status === "completed") {
         successCount++;
-        updateQueueItem(i, { status: "completed" });
+        moveItemToHistory(item, outPath);   // 处理完成：移出处理队列并记入历史队列
       } else if (result.status === "cancelled") {
-        updateQueueItem(i, { status: "cancelled" });
+        patchItem(item, { status: "cancelled", taskId: null });
       } else {
         failedCount++;
-        updateQueueItem(i, { status: "failed", error: result.error || "" });
+        patchItem(item, { status: "failed", error: result.error || "", taskId: null });
       }
     } catch (e) {
-      markFailed(i, String(e));
+      markFailed(item, String(e));
     }
   }
 
   currentTaskId = null;
   isBatchRunning = false;
+  batchTotal = 0;
+  batchDone = 0;
   btn.disabled = false;
   stopBtn.style.display = "none";
   btn.textContent = `批量完成（成功 ${successCount} / 失败 ${failedCount}）`;

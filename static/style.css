@@ -295,14 +295,8 @@ h2 {
   font-style: italic;
 }
 
-/* ===== 列表工具（筛选 + 多选） ===== */
-.list-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.list-tools select {
+/* ===== 后缀筛选（紧跟路径栏）与列表工具（多选） ===== */
+.ext-filter {
   width: 100%;
   background: var(--card);
   border: 1px solid var(--border-strong);
@@ -311,6 +305,13 @@ h2 {
   padding: 4px 6px;
   font-size: 12px;
   outline: none;
+  margin-bottom: 10px;
+}
+.list-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 .list-tools-btns { display: flex; gap: 6px; }
 .list-tools-btns button { flex: 1; }
@@ -631,6 +632,43 @@ h2 {
   text-align: center;
   font-family: monospace;
 }
+
+/* ===== 历史队列（处理完成的视频自动移入） ===== */
+.history-panel {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 42%;
+  flex-shrink: 0;
+}
+.history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.history-count {
+  background: var(--btn);
+  color: var(--text-3);
+}
+.history-empty {
+  font-size: 11px;
+  color: var(--text-7);
+  font-style: italic;
+  padding: 6px 2px;
+}
+.history-scroll {
+  overflow-y: auto;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+.history-item .q-num { display: none; }
 
 /* ===== 表单 ===== */
 .form-group { margin-bottom: 12px; }
